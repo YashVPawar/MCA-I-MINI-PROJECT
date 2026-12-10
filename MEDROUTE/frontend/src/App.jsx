@@ -73,6 +73,91 @@ function recommendHospital(patient, hospitals) {
   return eligible.sort((left, right) => (left.eta * 0.5 + left.traffic * 2 - Math.min(left.icu, 5) * 0.2) - (right.eta * 0.5 + right.traffic * 2 - Math.min(right.icu, 5) * 0.2))[0] ?? hospitals[0]
 }
 
+function csvCell(value) {
+  return `"${String(value ?? '').replace(/"/g, '""')}"`
+}
+
+function downloadCsvReport(type, { cases, hospitalData, activeCases, criticalCount, selectedHospital }) {
+  const generatedDate = new Date()
+  const generatedAt = generatedDate.toLocaleString()
+  const emergencyRows = cases.map((item) => [
+    item.id, item.patient, item.severity, item.status, item.hospital, item.eta, item.blood, item.spo2,
+  ])
+  const hospitalRows = hospitalData.map((hospital) => [
+    hospital.name,
+    hospital.status === 'ACTIVE' ? 'Accepting' : hospital.status,
+    hospital.icu,
+    hospital.beds,
+    hospital.ventilators,
+    hospital.traffic > 2 ? 'Heavy' : hospital.traffic > 1.3 ? 'Moderate' : 'Normal',
+    hospital.eta,
+    activeCases.filter((item) => item.hospital === hospital.name).length,
+    hospital.id === selectedHospital ? 'Yes' : 'No',
+  ])
+  let rows
+  let filename
+
+  if (type === 'ambulance') {
+    filename = 'medroute-ambulance-report'
+    rows = [
+      ['MedRoute Ambulance Dispatch Report'],
+      ['Generated', generatedAt],
+      ['Note', 'This simulation tracks dispatches, not individual ambulance IDs.'],
+      ['Active dispatches', activeCases.length],
+      ['Critical active dispatches', criticalCount],
+      ['Available ambulances (simulated)', '8 of 12'],
+      ['Units in transit (simulated)', 3],
+      [],
+      ['Emergency ID', 'Incident', 'Severity', 'Status', 'Receiving hospital', 'ETA (minutes)', 'Blood group', 'SpO2 (%)'],
+      ...emergencyRows,
+    ]
+  } else if (type === 'hospitals') {
+    filename = 'medroute-hospital-report'
+    rows = [
+      ['MedRoute Hospital Capacity Report'],
+      ['Generated', generatedAt],
+      ['Facilities', hospitalData.length],
+      ['Accepting facilities', hospitalData.filter((hospital) => hospital.status === 'ACTIVE').length],
+      ['Available ER beds', hospitalData.reduce((total, hospital) => total + hospital.beds, 0)],
+      ['Available ICU beds', hospitalData.reduce((total, hospital) => total + hospital.icu, 0)],
+      [],
+      ['Hospital', 'Status', 'ICU beds', 'ER beds', 'Ventilators', 'Traffic', 'Estimated ETA (minutes)', 'Active assigned emergencies', 'Recommended'],
+      ...hospitalRows,
+    ]
+  } else {
+    filename = 'medroute-overall-report'
+    rows = [
+      ['MedRoute Operations Summary'],
+      ['Generated', generatedAt],
+      ['Active emergencies', activeCases.length],
+      ['Total emergency records', cases.length],
+      ['Critical active emergencies', criticalCount],
+      ['Hospitals', hospitalData.length],
+      ['Accepting hospitals', hospitalData.filter((hospital) => hospital.status === 'ACTIVE').length],
+      ['Available ER beds', hospitalData.reduce((total, hospital) => total + hospital.beds, 0)],
+      ['Available ICU beds', hospitalData.reduce((total, hospital) => total + hospital.icu, 0)],
+      ['Available ambulances (simulated)', '8 of 12'],
+      ['Average active response ETA (minutes)', activeCases.length ? Math.round(activeCases.reduce((total, item) => total + item.eta, 0) / activeCases.length) : 0],
+      [],
+      ['EMERGENCY ID', 'INCIDENT', 'SEVERITY', 'STATUS', 'RECEIVING HOSPITAL', 'ETA (MINUTES)', 'BLOOD GROUP', 'SPO2 (%)'],
+      ...emergencyRows,
+      [],
+      ['HOSPITAL', 'STATUS', 'ICU BEDS', 'ER BEDS', 'VENTILATORS', 'TRAFFIC', 'ESTIMATED ETA (MINUTES)', 'ACTIVE ASSIGNED EMERGENCIES', 'RECOMMENDED'],
+      ...hospitalRows,
+    ]
+  }
+
+  const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}`
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${filename}-${generatedDate.toISOString().slice(0, 10)}.csv`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
 function App() {
   const [role, setRole] = useState('AMBULANCE')
   const [activeView, setActiveView] = useState('Dispatch')
@@ -169,6 +254,10 @@ function App() {
     setCases((current) => current.map((item) => item.id === id ? { ...item, status: item.status === 'ASSIGNED' ? 'EN ROUTE' : item.status === 'EN ROUTE' ? 'ARRIVED' : item.status } : item))
   }
 
+  function downloadReport(type) {
+    downloadCsvReport(type, { cases, hospitalData, activeCases, criticalCount, selectedHospital })
+  }
+
   return (
     <main className="app-shell">
       <aside className="sidebar">
@@ -214,7 +303,24 @@ function App() {
 
           {apiError && <p className="api-notice" role="status">{apiError}</p>}
 
-          {activeView === 'Reports' ? <section className="reports-panel"><div className="panel-heading"><div><h2>Emergency history</h2><span>Current simulation session</span></div><span className="report-period">TODAY</span></div><div className="hospital-table-wrap"><table><thead><tr><th>CASE</th><th>SEVERITY</th><th>DESTINATION</th><th>STATUS</th><th>ETA</th><th>SpO₂</th></tr></thead><tbody>{cases.map((item) => <tr key={item.id}><td><strong>{item.id}</strong></td><td><span className={`severity-tag ${item.severity.toLowerCase()}`}>{item.severity}</span></td><td>{item.hospital}</td><td>{item.status}</td><td>{item.eta} min</td><td>{item.spo2}%</td></tr>)}</tbody></table></div></section> : <div className="dispatch-grid">
+          {activeView === 'Reports' ? <section className="reports-panel">
+            <div className="panel-heading"><div><h2>Generate operational reports</h2><span>Download a CSV snapshot of current simulation data.</span></div><span className="report-period">CSV EXPORT</span></div>
+            <div className="report-options">
+              {[
+                { type: 'ambulance', badge: 'AM', title: 'Ambulance report', description: 'Dispatches, case status, destinations, and ETA.' },
+                { type: 'hospitals', badge: '＋', title: 'Hospital report', description: 'Hospital capacity, traffic, ETA, and assignments.' },
+                { type: 'overall', badge: 'MR', title: 'MedRoute summary', description: 'Overall activity with emergency and hospital details.' },
+              ].map((report) => (
+                <article className="report-card" key={report.type}>
+                  <span className="report-badge" aria-hidden="true">{report.badge}</span>
+                  <div className="report-card-copy"><h3>{report.title}</h3><p>{report.description}</p></div>
+                  <button className="subtle-button" onClick={() => downloadReport(report.type)}>Download CSV <span aria-hidden="true">↓</span></button>
+                </article>
+              ))}
+            </div>
+            <div className="panel-heading report-history-heading"><div><h2>Emergency history</h2><span>Current simulation session</span></div><span className="report-period">TODAY</span></div>
+            <div className="hospital-table-wrap"><table><thead><tr><th>CASE</th><th>SEVERITY</th><th>DESTINATION</th><th>STATUS</th><th>ETA</th><th>SpO₂</th></tr></thead><tbody>{cases.map((item) => <tr key={item.id}><td><strong>{item.id}</strong></td><td><span className={`severity-tag ${item.severity.toLowerCase()}`}>{item.severity}</span></td><td>{item.hospital}</td><td>{item.status}</td><td>{item.eta} min</td><td>{item.spo2}%</td></tr>)}</tbody></table></div>
+          </section> : <div className="dispatch-grid">
             <section className="map-panel">
               <div className="panel-heading map-heading"><div><h2>Pune response map</h2><span>Live units and receiving facilities</span></div></div>
               <MapPanel cases={cases} hospitals={hospitalData} selectedHospital={selectedHospital} />
